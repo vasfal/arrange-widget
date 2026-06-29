@@ -183,16 +183,14 @@ final class ArrangeView: NSView {
         guard let t = dragging else { return }
         let p = convert(event.locationInWindow, from: nil)
         let modelMouse = modelPoint(fromView: p)
-        t.origin = CGPoint(x: modelMouse.x - dragGrabOffset.x,
+        let free = CGPoint(x: modelMouse.x - dragGrabOffset.x,
                            y: modelMouse.y - dragGrabOffset.y)
-        applySnapping(to: t)
+        dock(t, toward: free)
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
         guard let t = dragging else { return }
-        applySnapping(to: t)
-        resolveOverlaps(movedTile: t)
         snapGuides = []
         dragging = nil
         needsDisplay = true
@@ -209,72 +207,86 @@ final class ArrangeView: NSView {
         return CGPoint(x: mx, y: my)
     }
 
-    // MARK: - Snapping
+    // MARK: - Docking (adjacency snapping)
 
-    private func applySnapping(to t: Tile) {
-        let threshold = snapThresholdPx / scale
+    /// Place `t` adjacent to whichever neighbor edge is nearest the cursor
+    /// target `free`. Displays must tile edge-to-edge (no overlap, no gaps), so
+    /// the dragged display always docks to a side of its nearest neighbor with
+    /// the perpendicular axis snapped to a top/bottom/center alignment when
+    /// close. Then any residual overlap with a third display is resolved.
+    private func dock(_ t: Tile, toward free: CGPoint) {
         let others = tiles.filter { $0 !== t }
-        guard !others.isEmpty else { snapGuides = []; return }
+        guard !others.isEmpty else { t.origin = free; snapGuides = []; return }
 
-        var bestDX: (delta: CGFloat, dist: CGFloat)? = nil
-        var bestDY: (delta: CGFloat, dist: CGFloat)? = nil
+        let alignThreshold = (snapThresholdPx * 1.5) / scale
+        let w = t.size.width, h = t.size.height
 
-        let tMinX = t.origin.x, tMaxX = t.origin.x + t.size.width, tMidX = t.origin.x + t.size.width / 2
-        let tMinY = t.origin.y, tMaxY = t.origin.y + t.size.height, tMidY = t.origin.y + t.size.height / 2
-
-        func consider(_ current: CGFloat, _ target: CGFloat, axis: inout (delta: CGFloat, dist: CGFloat)?) {
-            let dist = abs(target - current)
-            guard dist <= threshold else { return }
-            if axis == nil || dist < axis!.dist { axis = (target - current, dist) }
+        // Snap `value` to the nearest of `targets` within threshold, else keep
+        // it but clamp into [lo, hi] so the two tiles still overlap on that edge.
+        func snap(_ value: CGFloat, _ targets: [CGFloat], lo: CGFloat, hi: CGFloat) -> CGFloat {
+            var best = value, bestDist = alignThreshold
+            for target in targets {
+                let d = abs(target - value)
+                if d <= bestDist { bestDist = d; best = target }
+            }
+            if best != value { return best }
+            return min(max(value, lo), hi)
         }
 
+        var bestOrigin = free
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        var bestNeighbor: Tile?
+
         for o in others {
-            let oMinX = o.origin.x, oMaxX = o.origin.x + o.size.width, oMidX = o.origin.x + o.size.width / 2
-            let oMinY = o.origin.y, oMaxY = o.origin.y + o.size.height, oMidY = o.origin.y + o.size.height / 2
+            let ox0 = o.origin.x, ox1 = o.origin.x + o.size.width
+            let oy0 = o.origin.y, oy1 = o.origin.y + o.size.height
 
-            // X: touch (sit beside) + align edges/centers.
-            consider(tMinX, oMaxX, axis: &bestDX)   // t to the right of o
-            consider(tMaxX, oMinX, axis: &bestDX)   // t to the left of o
-            consider(tMinX, oMinX, axis: &bestDX)
-            consider(tMaxX, oMaxX, axis: &bestDX)
-            consider(tMidX, oMidX, axis: &bestDX)
+            // Perpendicular-axis alignment options: leading, trailing, centered.
+            let yAligned = snap(free.y, [oy0, oy1 - h, oy0 + (o.size.height - h) / 2],
+                                lo: oy0 - h + 1, hi: oy1 - 1)
+            let xAligned = snap(free.x, [ox0, ox1 - w, ox0 + (o.size.width - w) / 2],
+                                lo: ox0 - w + 1, hi: ox1 - 1)
 
-            // Y: touch (sit above/below) + align edges/centers.
-            consider(tMinY, oMaxY, axis: &bestDY)   // t below o
-            consider(tMaxY, oMinY, axis: &bestDY)   // t above o
-            consider(tMinY, oMinY, axis: &bestDY)
-            consider(tMaxY, oMaxY, axis: &bestDY)
-            consider(tMidY, oMidY, axis: &bestDY)
-        }
-
-        if let dx = bestDX { t.origin.x += dx.delta }
-        if let dy = bestDY { t.origin.y += dy.delta }
-
-        // Build guide highlights for any neighbor we now touch.
-        snapGuides = []
-        for o in others {
-            let f = viewRect(for: t)
-            let of = viewRect(for: o)
-            if abs(f.maxX - of.minX) < 1 || abs(f.minX - of.maxX) < 1 ||
-               abs(f.maxY - of.minY) < 1 || abs(f.minY - of.maxY) < 1 {
-                snapGuides.append(of.insetBy(dx: -1, dy: -1))
+            let candidates = [
+                CGPoint(x: ox1, y: yAligned),       // dock to o's right
+                CGPoint(x: ox0 - w, y: yAligned),   // dock to o's left
+                CGPoint(x: xAligned, y: oy1),       // dock below o
+                CGPoint(x: xAligned, y: oy0 - h),   // dock above o
+            ]
+            for c in candidates {
+                let dist = hypot(c.x - free.x, c.y - free.y)
+                if dist < bestDist { bestDist = dist; bestOrigin = c; bestNeighbor = o }
             }
         }
+
+        t.origin = bestOrigin
+        resolveOverlaps(movedTile: t)
+        updateSnapGuides(for: t, neighbor: bestNeighbor)
     }
 
-    /// Push the moved tile out of any tile it overlaps, then ensure the whole
-    /// set stays connected enough for the window server to accept it.
+    /// Push the moved tile out of any tile it overlaps so the layout stays
+    /// non-overlapping and the window server will accept it.
     private func resolveOverlaps(movedTile t: Tile) {
         var guardCount = 0
         while guardCount < 64, let o = tiles.first(where: { $0 !== t && $0.frame.intersects(t.frame) }) {
             guardCount += 1
             let inter = t.frame.intersection(o.frame)
-            // Push along the axis of least penetration.
             if inter.width < inter.height {
                 t.origin.x += (t.frame.midX < o.frame.midX) ? -inter.width : inter.width
             } else {
                 t.origin.y += (t.frame.midY < o.frame.midY) ? -inter.height : inter.height
             }
+        }
+    }
+
+    private func updateSnapGuides(for t: Tile, neighbor: Tile?) {
+        snapGuides = []
+        guard let o = neighbor else { return }
+        let f = viewRect(for: t)
+        let of = viewRect(for: o)
+        if abs(f.maxX - of.minX) < 1.5 || abs(f.minX - of.maxX) < 1.5 ||
+           abs(f.maxY - of.minY) < 1.5 || abs(f.minY - of.maxY) < 1.5 {
+            snapGuides.append(of.insetBy(dx: -1, dy: -1))
         }
     }
 
