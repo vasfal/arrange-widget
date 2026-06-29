@@ -5,11 +5,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private var arrangeView: ArrangeView!
-    private var refreshTimer: Timer?
+    private var lastDisplayCount = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)   // menu-bar only, no dock icon
 
+        setupStatusItem()
+        buildPopover()
+        lastDisplayCount = DisplayManager.current().count
+        registerForDisplayChanges()
+    }
+
+    /// (Re)create the menu-bar status item. macOS places a status item on the
+    /// active display's menu bar; when a display is connected/disconnected the
+    /// item can fail to appear on the new menu bar until it is recreated, so we
+    /// rebuild it on display changes.
+    private func setupStatusItem() {
+        if let existing = statusItem {
+            NSStatusBar.system.removeStatusItem(existing)
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.image = NSImage(systemSymbolName: "rectangle.on.rectangle.angled",
@@ -18,9 +32,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.action = #selector(togglePopover(_:))
             button.target = self
         }
-
-        buildPopover()
-        registerForDisplayChanges()
     }
 
     // MARK: - Popover content
@@ -109,7 +120,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Display sync
 
     private func refreshDisplays() {
-        arrangeView.setDisplays(DisplayManager.current())
+        let displays = DisplayManager.current()
+        arrangeView.setDisplays(displays)
+        // A display was connected or disconnected: rebuild the status item so it
+        // reliably shows up on the (possibly new) display's menu bar.
+        if displays.count != lastDisplayCount {
+            lastDisplayCount = displays.count
+            setupStatusItem()
+        }
     }
 
     private func applyArrangement(_ layout: [(id: CGDirectDisplayID, origin: CGPoint)],
