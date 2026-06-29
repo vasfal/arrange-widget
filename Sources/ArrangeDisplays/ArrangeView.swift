@@ -6,7 +6,8 @@ import AppKit
 private final class Tile {
     let id: CGDirectDisplayID
     var origin: CGPoint          // top-left, points space (y down)
-    let size: CGSize             // points
+    let size: CGSize             // points (for layout geometry)
+    let pixelSize: CGSize        // native pixels (for display)
     var isMain: Bool
     let name: String
 
@@ -14,6 +15,7 @@ private final class Tile {
         id = info.id
         origin = info.bounds.origin
         size = info.bounds.size
+        pixelSize = info.pixelSize
         isMain = info.isMain
         name = info.name
     }
@@ -136,7 +138,7 @@ final class ArrangeView: NSView {
             }
 
             // Label: name + resolution, centered.
-            let label = "\(tile.name)\n\(Int(tile.size.width))×\(Int(tile.size.height))"
+            let label = "\(tile.name)\n\(Int(tile.pixelSize.width))×\(Int(tile.pixelSize.height))"
             let para = NSMutableParagraphStyle()
             para.alignment = .center
             para.lineSpacing = 1

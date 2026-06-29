@@ -6,8 +6,12 @@ import CoreGraphics
 /// downward; the main display sits at (0,0)).
 struct DisplayInfo: Identifiable, Equatable {
     let id: CGDirectDisplayID
-    /// Bounds in global display points (matches `CGDisplayBounds`).
+    /// Bounds in global display points (matches `CGDisplayBounds`). Used for
+    /// layout — the arrangement coordinate space is in points.
     var bounds: CGRect
+    /// Native pixel resolution of the current mode (e.g. 3840×2160 for a 4K
+    /// panel running a "looks like 1920×1080" scaled mode).
+    var pixelSize: CGSize
     var isMain: Bool
     var name: String
 
@@ -30,12 +34,23 @@ enum DisplayManager {
             DisplayInfo(
                 id: id,
                 bounds: CGDisplayBounds(id),
+                pixelSize: pixelSize(for: id),
                 isMain: id == main,
                 name: name(for: id)
             )
         }
         // Stable order so tiles don't jump around between refreshes.
         .sorted { $0.id < $1.id }
+    }
+
+    /// Native pixel resolution of the display's current mode. Falls back to the
+    /// point size if the mode is unavailable.
+    static func pixelSize(for id: CGDirectDisplayID) -> CGSize {
+        if let mode = CGDisplayCopyDisplayMode(id) {
+            return CGSize(width: mode.pixelWidth, height: mode.pixelHeight)
+        }
+        let b = CGDisplayBounds(id)
+        return b.size
     }
 
     /// Human-readable name, via the matching `NSScreen` when possible.
